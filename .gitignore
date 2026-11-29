@@ -1,2 +1,6 @@
-backend/.env
-backend/node_modules
+node_modules/
+.env
+.env.*
+!.env.example
+.vercel/
+*.log
