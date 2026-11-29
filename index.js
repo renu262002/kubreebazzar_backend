@@ -1,11 +1,7 @@
 
 require("dotenv").config();
 
-const port = Number(process.env.PORT) || 4000;
-
 const express = require("express");
-const app = express();
-
 const mongoose = require("mongoose");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
@@ -14,22 +10,47 @@ const cors = require("cors");
 const fs = require("fs");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
+const cloudinary = require("cloudinary").v2;
+
+const app = express();
+const port = Number(process.env.PORT) || 4000;
 
 // ==========================================
-// MIDDLEWARE
+// CLOUDINARY CONFIGURATION
+// ==========================================
+
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+    secure: true
+});
+
+// ==========================================
+// CORS CONFIGURATION
 // ==========================================
 
 app.use(cors({
-  origin: [
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "https://kubreebazzar.com",
-    "https://www.kubreebazzar.com",
-    "https://kubreebazzar-frontend.vercel.app"
-  ],
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"],
-  credentials: true
+    origin: [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "https://kubreebazzar.com",
+        "https://www.kubreebazzar.com",
+        "https://kubreebazzar-frontend.vercel.app"
+    ],
+    methods: [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "OPTIONS"
+    ],
+    allowedHeaders: [
+        "Content-Type",
+        "Authorization"
+    ],
+    credentials: true
 }));
 
 app.use(express.json({
@@ -39,6 +60,28 @@ app.use(express.json({
 app.use(express.urlencoded({
     extended: true
 }));
+
+// ==========================================
+// ASYNC ERROR HANDLER
+// ==========================================
+
+const asyncHandler = (fn) => {
+    return (req, res, next) => {
+        Promise.resolve(fn(req, res, next))
+            .catch(next);
+    };
+};
+
+// ==========================================
+// COMMON ERROR RESPONSE
+// ==========================================
+
+const fail = (res, status, message) => {
+    return res.status(status).json({
+        success: false,
+        message
+    });
+};
 
 // ==========================================
 // API TEST
@@ -55,12 +98,11 @@ app.get("/", (req, res) => {
 const requireJsonBody = (req, res, next) => {
 
     if (!req.is("application/json")) {
-
-        return res.status(415).json({
-            success: false,
-            message: "Content-Type must be application/json"
-        });
-
+        return fail(
+            res,
+            415,
+            "Content-Type must be application/json"
+        );
     }
 
     if (
@@ -69,16 +111,14 @@ const requireJsonBody = (req, res, next) => {
         Array.isArray(req.body) ||
         Object.keys(req.body).length === 0
     ) {
-
-        return res.status(400).json({
-            success: false,
-            message: "JSON request body is required"
-        });
-
+        return fail(
+            res,
+            400,
+            "JSON request body is required"
+        );
     }
 
     next();
-
 };
 
 // ==========================================
@@ -241,7 +281,7 @@ const Product = mongoose.model(
 );
 
 // ==========================================
-// AUTOMATIC PRODUCT ID GENERATION
+// PRODUCT COUNTER
 // ==========================================
 
 const counterSchema = new mongoose.Schema({
@@ -260,6 +300,10 @@ const Counter = mongoose.model(
     counterSchema
 );
 
+// ==========================================
+// GENERATE PRODUCT ID
+// ==========================================
+
 const generateProductId = async () => {
 
     const counter = await Counter.findByIdAndUpdate(
@@ -273,7 +317,7 @@ const generateProductId = async () => {
         },
 
         {
-            returnDocument: "after",
+            new: true,
             upsert: true
         }
 
@@ -284,7 +328,7 @@ const generateProductId = async () => {
 };
 
 // ==========================================
-// JWT TOKEN GENERATION
+// JWT TOKEN
 // ==========================================
 
 const generateToken = (user) => {
@@ -314,83 +358,337 @@ const generateToken = (user) => {
 const getSafeUser = (user) => ({
 
     id: user._id,
-
     name: user.name,
-
     email: user.email,
-
     phone: user.phone,
-
     role: user.role
 
 });
 
 // ==========================================
-// USER AUTHENTICATION MIDDLEWARE
+// CREATE INITIAL ADMIN ACCOUNT
 // ==========================================
 
-const authenticateUser = async (req, res, next) => {
+const createAdmin = async () => {
 
-    const authorization = req.headers.authorization;
+    const email = process.env.ADMIN_EMAIL;
+    const password = process.env.ADMIN_PASSWORD;
 
-    if (
-        !authorization ||
-        !authorization.startsWith("Bearer ")
-    ) {
-
-        return res.status(401).json({
-            success: false,
-            message: "Access token required"
-        });
-
+    if (!email) {
+        console.log("Admin email not configured");
+        return;
     }
 
-    const token = authorization.slice(7).trim();
+    const normalizedEmail = email.trim().toLowerCase();
 
-    let decoded;
+    const existingAdmin = await Users.findOne({
+        email: normalizedEmail
+    });
+
+    if (existingAdmin) {
+
+        if (existingAdmin.role !== "admin") {
+            throw new Error(
+                "Admin email already belongs to a customer"
+            );
+        }
+
+        console.log("Admin account already exists");
+        return;
+    }
+
+    if (
+        !password ||
+        password.length < 12 ||
+        Buffer.byteLength(password, "utf8") > 72
+    ) {
+        throw new Error(
+            "Admin password must contain at least 12 characters and at most 72 bytes"
+        );
+    }
+
+    const hashedPassword = await bcrypt.hash(
+        password,
+        12
+    );
 
     try {
 
-        decoded = jwt.verify(
+        await Users.create({
 
-            token,
+            name: "KubreeBazzar Admin",
+            email: normalizedEmail,
+            password: hashedPassword,
+            role: "admin"
 
-            process.env.JWT_SECRET,
+        });
 
-            {
-                algorithms: ["HS256"]
-            }
-
+        console.log(
+            "Admin Account Created Successfully"
         );
 
     } catch (error) {
 
-        return res.status(401).json({
-            success: false,
-            message: "Invalid or expired token"
+        if (error.code !== 11000) {
+            throw error;
+        }
+
+        const admin = await Users.findOne({
+            email: normalizedEmail,
+            role: "admin"
+        });
+
+        if (!admin) throw error;
+
+    }
+
+};
+
+// ==========================================
+// DATABASE CONNECTION
+// VERCEL COMPATIBLE
+// ==========================================
+
+let initializationPromise = null;
+
+const initializeDatabase = async () => {
+
+    if (
+        initializationPromise &&
+        mongoose.connection.readyState === 0
+    ) {
+        initializationPromise = null;
+    }
+
+    if (!initializationPromise) {
+
+        initializationPromise = (async () => {
+
+            if (!process.env.MONGO_URI) {
+                throw new Error(
+                    "MONGO_URI is missing"
+                );
+            }
+
+            if (
+                !process.env.JWT_SECRET ||
+                process.env.JWT_SECRET.length < 32
+            ) {
+                throw new Error(
+                    "JWT_SECRET must contain at least 32 characters"
+                );
+            }
+
+            await mongoose.connect(
+                process.env.MONGO_URI,
+                {
+                    serverSelectionTimeoutMS: 10000,
+                    maxPoolSize: 10
+                }
+            );
+
+            console.log(
+                "MongoDB Connected Successfully"
+            );
+
+            await Users.init();
+            await Product.init();
+            await Counter.init();
+
+            const highestProduct =
+                await Product.findOne()
+                    .sort({ id: -1 })
+                    .select("id");
+
+            await Counter.updateOne(
+
+                {
+                    _id: "productId"
+                },
+
+                {
+                    $max: {
+                        sequence: Math.max(
+                            1000,
+                            highestProduct?.id || 0
+                        )
+                    }
+                },
+
+                {
+                    upsert: true
+                }
+
+            );
+
+            await createAdmin();
+
+        })().catch(error => {
+
+            initializationPromise = null;
+            throw error;
+
         });
 
     }
 
-    try {
+    return initializationPromise;
 
-        if (!mongoose.isValidObjectId(decoded.id)) {
+};
 
-            return res.status(401).json({
-                success: false,
-                message: "Invalid token"
-            });
+// ==========================================
+// EXISTING LOCAL IMAGE DIRECTORY
+// ==========================================
+
+const uploadPath = path.join(
+    __dirname,
+    "upload",
+    "images"
+);
+
+// Retain support for existing local images.
+
+app.use(
+    "/images",
+    express.static(uploadPath, {
+
+        setHeaders: (res) => {
+
+            res.setHeader(
+                "X-Content-Type-Options",
+                "nosniff"
+            );
 
         }
 
-        const user = await Users.findById(decoded.id);
+    })
+);
+
+// ==========================================
+// DATABASE MIDDLEWARE
+// ==========================================
+
+app.use(async (req, res, next) => {
+
+    try {
+
+        await initializeDatabase();
+
+        next();
+
+    } catch (error) {
+
+        console.error(
+            "DATABASE CONNECTION ERROR:",
+            error.name,
+            error.code || ""
+        );
+
+        return fail(
+            res,
+            503,
+            "Database connection unavailable"
+        );
+
+    }
+
+});
+
+// ==========================================
+// HEALTH CHECK
+// ==========================================
+
+app.get("/api/health", (req, res) => {
+
+    res.status(200).json({
+
+        success: true,
+
+        database:
+            mongoose.connection.readyState === 1
+                ? "Connected"
+                : "Disconnected",
+
+        cloudinaryConfigured: Boolean(
+            process.env.CLOUDINARY_CLOUD_NAME &&
+            process.env.CLOUDINARY_API_KEY &&
+            process.env.CLOUDINARY_API_SECRET
+        )
+
+    });
+
+});
+
+// ==========================================
+// USER AUTHENTICATION
+// ==========================================
+
+const authenticateUser = asyncHandler(
+    async (req, res, next) => {
+
+        const authorization =
+            req.headers.authorization;
+
+        if (
+            !authorization ||
+            !authorization.startsWith("Bearer ")
+        ) {
+            return fail(
+                res,
+                401,
+                "Access token required"
+            );
+        }
+
+        const token = authorization.slice(7).trim();
+
+        let decoded;
+
+        try {
+
+            decoded = jwt.verify(
+
+                token,
+
+                process.env.JWT_SECRET,
+
+                {
+                    algorithms: ["HS256"]
+                }
+
+            );
+
+        } catch {
+
+            return fail(
+                res,
+                401,
+                "Invalid or expired token"
+            );
+
+        }
+
+        if (!mongoose.isValidObjectId(decoded.id)) {
+
+            return fail(
+                res,
+                401,
+                "Invalid token"
+            );
+
+        }
+
+        const user = await Users.findById(
+            decoded.id
+        );
 
         if (!user) {
 
-            return res.status(401).json({
-                success: false,
-                message: "User not found"
-            });
+            return fail(
+                res,
+                401,
+                "User not found"
+            );
 
         }
 
@@ -398,13 +696,8 @@ const authenticateUser = async (req, res, next) => {
 
         next();
 
-    } catch (error) {
-
-        next(error);
-
     }
-
-};
+);
 
 // ==========================================
 // ADMIN AUTHORIZATION
@@ -412,12 +705,16 @@ const authenticateUser = async (req, res, next) => {
 
 const adminOnly = (req, res, next) => {
 
-    if (!req.user || req.user.role !== "admin") {
+    if (
+        !req.user ||
+        req.user.role !== "admin"
+    ) {
 
-        return res.status(403).json({
-            success: false,
-            message: "Admin access only"
-        });
+        return fail(
+            res,
+            403,
+            "Admin access only"
+        );
 
     }
 
@@ -426,78 +723,16 @@ const adminOnly = (req, res, next) => {
 };
 
 // ==========================================
-// IMAGE UPLOAD DIRECTORY
-// ==========================================
-
-const uploadPath = path.join(
-
-    __dirname,
-
-    "upload",
-
-    "images"
-
-);
-
-fs.mkdirSync(uploadPath, {
-    recursive: true
-});
-
-// ==========================================
-// MULTER STORAGE
-// ==========================================
-
-const storage = multer.diskStorage({
-
-    destination: (req, file, cb) => {
-
-        try {
-
-            fs.mkdirSync(uploadPath, {
-                recursive: true
-            });
-
-            cb(null, uploadPath);
-
-        } catch (error) {
-
-            cb(error);
-
-        }
-
-    },
-
-    filename: (req, file, cb) => {
-
-        const extension = path
-
-            .extname(file.originalname)
-
-            .toLowerCase();
-
-        const filename =
-            `product_${Date.now()}_${crypto.randomUUID()}${extension}`;
-
-        cb(null, filename);
-
-    }
-
-});
-
-// ==========================================
-// MULTER CONFIGURATION
+// MULTER MEMORY STORAGE
 // ==========================================
 
 const upload = multer({
 
-    storage: storage,
+    storage: multer.memoryStorage(),
 
     limits: {
-
-        fileSize: 20 * 1024 * 1024,
-
+        fileSize: 4 * 1024 * 1024,
         files: 1
-
     },
 
     fileFilter: (req, file, cb) => {
@@ -505,9 +740,7 @@ const upload = multer({
         const allowedTypes = [
 
             "image/jpeg",
-
             "image/png",
-
             "image/webp"
 
         ];
@@ -515,72 +748,41 @@ const upload = multer({
         const allowedExtensions = [
 
             ".jpg",
-
             ".jpeg",
-
             ".png",
-
             ".webp"
 
         ];
 
-        const extension = path
-
-            .extname(file.originalname)
-
-            .toLowerCase();
+        const extension = path.extname(
+            file.originalname
+        ).toLowerCase();
 
         if (
 
             allowedTypes.includes(file.mimetype) &&
-
             allowedExtensions.includes(extension)
 
         ) {
 
-            cb(null, true);
-
-        } else {
-
-            const error = new Error(
-
-                "Only JPG, PNG and WEBP images are allowed"
-
-            );
-
-            error.status = 400;
-
-            cb(error);
+            return cb(null, true);
 
         }
+
+        const error = new Error(
+            "Only JPG, PNG and WEBP images are allowed"
+        );
+
+        error.status = 400;
+
+        cb(error);
 
     }
 
 });
 
 // ==========================================
-// SERVE UPLOADED IMAGES
-// ==========================================
-
-app.use("/images", express.static(uploadPath, {
-
-    setHeaders: (res) => {
-
-        res.setHeader(
-
-            "X-Content-Type-Options",
-
-            "nosniff"
-
-        );
-
-    }
-
-}));
-
-// ==========================================
-// IMAGE UPLOAD API
-// ADMIN ONLY
+// CLOUDINARY IMAGE UPLOAD
 // ==========================================
 
 app.post(
@@ -593,25 +795,65 @@ app.post(
 
     upload.single("product"),
 
-    (req, res) => {
+    asyncHandler(async (req, res) => {
 
         if (!req.file) {
 
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Please select an image"
-
-            });
+            return fail(
+                res,
+                400,
+                "Please select an image"
+            );
 
         }
 
-        const baseUrl =
+        if (
+            !process.env.CLOUDINARY_CLOUD_NAME ||
+            !process.env.CLOUDINARY_API_KEY ||
+            !process.env.CLOUDINARY_API_SECRET
+        ) {
 
-            process.env.PUBLIC_BASE_URL ||
+            return fail(
+                res,
+                503,
+                "Image storage is not configured"
+            );
 
-            `http://localhost:${port}`;
+        }
+
+        const publicId =
+            `kubreebazzar/products/product_${Date.now()}_${crypto.randomUUID()}`;
+
+        const result = await new Promise(
+            (resolve, reject) => {
+
+                cloudinary.uploader.upload_stream(
+
+                    {
+                        public_id: publicId,
+                        resource_type: "image",
+                        allowed_formats: [
+                            "jpg",
+                            "jpeg",
+                            "png",
+                            "webp"
+                        ]
+                    },
+
+                    (error, result) => {
+
+                        if (error) {
+                            reject(error);
+                        } else {
+                            resolve(result);
+                        }
+
+                    }
+
+                ).end(req.file.buffer);
+
+            }
+        );
 
         res.status(200).json({
 
@@ -619,17 +861,16 @@ app.post(
 
             message: "Image Uploaded Successfully",
 
-            image_url:
-                `${baseUrl.replace(/\/$/, "")}/images/${req.file.filename}`
+            image_url: result.secure_url
 
         });
 
-    }
+    })
 
 );
 
 // ==========================================
-// CUSTOMER SIGNUP API
+// CUSTOMER SIGNUP
 // ==========================================
 
 app.post(
@@ -638,82 +879,62 @@ app.post(
 
     requireJsonBody,
 
-    async (req, res) => {
+    asyncHandler(async (req, res) => {
 
         const {
-
             name,
-
             email,
-
             password,
-
             phone
-
-        } = req.body || {};
+        } = req.body;
 
         if (
 
             typeof name !== "string" ||
-
             typeof email !== "string" ||
-
             typeof password !== "string" ||
-
             !name.trim() ||
-
             !email.trim() ||
-
             !password
 
         ) {
 
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Name, email and password are required"
-
-            });
+            return fail(
+                res,
+                400,
+                "Name, email and password are required"
+            );
 
         }
 
         const normalizedEmail =
-
             email.trim().toLowerCase();
 
         if (
-
             !/^[^\s@]+@[^\s@]+\.[^\s@]+$/
                 .test(normalizedEmail)
-
         ) {
 
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Enter a valid email address"
-
-            });
+            return fail(
+                res,
+                400,
+                "Enter a valid email address"
+            );
 
         }
 
         if (
 
             password.length < 8 ||
-
             Buffer.byteLength(password, "utf8") > 72
 
         ) {
 
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Password must be at least 8 characters and at most 72 bytes"
-
-            });
+            return fail(
+                res,
+                400,
+                "Password must contain at least 8 characters and at most 72 bytes"
+            );
 
         }
 
@@ -725,22 +946,17 @@ app.post(
 
         if (existingUser) {
 
-            return res.status(409).json({
-
-                success: false,
-
-                message: "Email already registered"
-
-            });
+            return fail(
+                res,
+                409,
+                "Email already registered"
+            );
 
         }
 
         const hashedPassword = await bcrypt.hash(
-
             password,
-
             12
-
         );
 
         const user = await Users.create({
@@ -752,18 +968,13 @@ app.post(
             password: hashedPassword,
 
             phone:
-
                 typeof phone === "string"
-
                     ? phone.trim()
-
                     : "",
 
             role: "customer"
 
         });
-
-        const token = generateToken(user);
 
         res.status(201).json({
 
@@ -771,150 +982,101 @@ app.post(
 
             message: "Account Created Successfully",
 
-            token,
+            token: generateToken(user),
 
             user: getSafeUser(user)
 
         });
 
-    }
+    })
 
 );
 
 // ==========================================
-// SHARED LOGIN FUNCTION
+// COMMON LOGIN FUNCTION
 // ==========================================
 
 const loginUser = (requiredRole) => {
 
-    return async (req, res) => {
+    return asyncHandler(async (req, res) => {
 
-        try {
+        const { email, password } = req.body;
 
-            const {
+        if (
 
-                email,
+            typeof email !== "string" ||
+            typeof password !== "string" ||
+            !email.trim() ||
+            !password ||
+            Buffer.byteLength(password, "utf8") > 72
 
-                password
+        ) {
 
-            } = req.body || {};
-
-            if (
-
-                typeof email !== "string" ||
-
-                typeof password !== "string" ||
-
-                !email.trim() ||
-
-                !password ||
-
-                Buffer.byteLength(password, "utf8") > 72
-
-            ) {
-
-                return res.status(400).json({
-
-                    success: false,
-
-                    message: "Valid email and password are required"
-
-                });
-
-            }
-
-            const normalizedEmail =
-
-                email.trim().toLowerCase();
-
-            const user = await Users.findOne({
-
-                email: normalizedEmail,
-
-                role: requiredRole
-
-            }).select("+password");
-
-            if (!user) {
-
-                return res.status(401).json({
-
-                    success: false,
-
-                    message: "Invalid email or password"
-
-                });
-
-            }
-
-            const validPassword =
-
-                await bcrypt.compare(
-
-                    password,
-
-                    user.password
-
-                );
-
-            if (!validPassword) {
-
-                return res.status(401).json({
-
-                    success: false,
-
-                    message: "Invalid email or password"
-
-                });
-
-            }
-
-            const token = generateToken(user);
-
-            return res.status(200).json({
-
-                success: true,
-
-                message:
-
-                    requiredRole === "admin"
-
-                        ? "Admin Login Successful"
-
-                        : "Login Successful",
-
-                token,
-
-                user: getSafeUser(user)
-
-            });
-
-        } catch (error) {
-
-            console.error(
-
-                "LOGIN ERROR:",
-
-                error.message
-
+            return fail(
+                res,
+                400,
+                "Valid email and password are required"
             );
-
-            return res.status(500).json({
-
-                success: false,
-
-                message: "Internal Server Error"
-
-            });
 
         }
 
-    };
+        const user = await Users.findOne({
+
+            email: email.trim().toLowerCase(),
+
+            role: requiredRole
+
+        }).select("+password");
+
+        if (!user) {
+
+            return fail(
+                res,
+                401,
+                "Invalid email or password"
+            );
+
+        }
+
+        const validPassword = await bcrypt.compare(
+
+            password,
+
+            user.password
+
+        );
+
+        if (!validPassword) {
+
+            return fail(
+                res,
+                401,
+                "Invalid email or password"
+            );
+
+        }
+
+        res.status(200).json({
+
+            success: true,
+
+            message:
+                requiredRole === "admin"
+                    ? "Admin Login Successful"
+                    : "Login Successful",
+
+            token: generateToken(user),
+
+            user: getSafeUser(user)
+
+        });
+
+    });
 
 };
 
 // ==========================================
-// CUSTOMER LOGIN API
+// CUSTOMER LOGIN
 // ==========================================
 
 app.post(
@@ -928,7 +1090,7 @@ app.post(
 );
 
 // ==========================================
-// ADMIN LOGIN API
+// ADMIN LOGIN
 // ==========================================
 
 app.post(
@@ -938,913 +1100,6 @@ app.post(
     requireJsonBody,
 
     loginUser("admin")
-
-);
-
-// ==========================================
-// CREATE INITIAL ADMIN ACCOUNT
-// ==========================================
-
-const createAdmin = async () => {
-
-    const email = process.env.ADMIN_EMAIL;
-
-    const password = process.env.ADMIN_PASSWORD;
-
-    if (!email) {
-
-        console.log("Admin email not configured");
-
-        return;
-
-    }
-
-    const normalizedEmail =
-
-        email.trim().toLowerCase();
-
-    const existingAdmin = await Users.findOne({
-
-        email: normalizedEmail
-
-    });
-
-    if (existingAdmin) {
-
-        if (existingAdmin.role !== "admin") {
-
-            throw new Error(
-
-                "Admin email is already used by a customer"
-
-            );
-
-        }
-
-        console.log("Admin Account Already Exists");
-
-        return;
-
-    }
-
-    if (
-
-        !password ||
-
-        password.length < 12 ||
-
-        Buffer.byteLength(password, "utf8") > 72
-
-    ) {
-
-        throw new Error(
-
-            "Set an admin password of at least 12 characters and at most 72 bytes"
-
-        );
-
-    }
-
-    const hashedPassword = await bcrypt.hash(
-
-        password,
-
-        12
-
-    );
-
-    await Users.create({
-
-        name: "KubreeBazzar Admin",
-
-        email: normalizedEmail,
-
-        password: hashedPassword,
-
-        role: "admin"
-
-    });
-
-    console.log(
-
-        "Admin Account Created Successfully"
-
-    );
-
-};
-
-// ==========================================
-// ALLOWED PRODUCT FIELDS
-// ==========================================
-
-const productFields = [
-
-    "name",
-
-    "image",
-
-    "images",
-
-    "category",
-
-    "subcategory",
-
-    "productType",
-
-    "brand",
-
-    "new_price",
-
-    "old_price",
-
-    "description",
-
-    "edition",
-
-    "stock",
-
-    "sizes",
-
-    "colors",
-
-    "features",
-
-    "available"
-
-];
-
-const getProductData = (body = {}) => {
-
-    const data = {};
-
-    for (const field of productFields) {
-
-        if (
-
-            Object.prototype.hasOwnProperty.call(
-
-                body,
-
-                field
-
-            )
-
-        ) {
-
-            data[field] = body[field];
-
-        }
-
-    }
-
-    return data;
-
-};
-
-// ==========================================
-// ADD PRODUCT API
-// ==========================================
-
-app.post(
-
-    "/addproduct",
-
-    authenticateUser,
-
-    adminOnly,
-
-    requireJsonBody,
-
-    async (req, res) => {
-
-        const data = getProductData(req.body || {});
-
-        const {
-
-            name,
-
-            image,
-
-            category,
-
-            new_price,
-
-            old_price
-
-        } = data;
-
-        if (
-
-            typeof name !== "string" ||
-
-            !name.trim() ||
-
-            typeof image !== "string" ||
-
-            !image.trim() ||
-
-            typeof category !== "string" ||
-
-            !category.trim() ||
-
-            new_price === undefined ||
-
-            old_price === undefined
-
-        ) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Name, image, category and prices are required"
-
-            });
-
-        }
-
-        const productId = await generateProductId();
-
-        const product = await Product.create({
-
-            ...data,
-
-            id: productId
-
-        });
-
-        res.status(201).json({
-
-            success: true,
-
-            message: "Product Added Successfully",
-
-            product
-
-        });
-
-    }
-
-);
-
-// ==========================================
-// IMPORT EXISTING PRODUCT API
-// ORIGINAL PRODUCT ID PRESERVED
-// ADMIN ONLY
-// ==========================================
-
-app.post(
-
-    "/admin/importproduct",
-
-    authenticateUser,
-
-    adminOnly,
-
-    requireJsonBody,
-
-    async (req, res) => {
-
-        // CHECK WHETHER MIGRATION IS ENABLED
-
-        if (
-
-            process.env.ENABLE_PRODUCT_IMPORT !== "true"
-
-        ) {
-
-            return res.status(403).json({
-
-                success: false,
-
-                message: "Product import is disabled"
-
-            });
-
-        }
-
-        // VALIDATE ORIGINAL PRODUCT ID
-
-        const id = req.body.id;
-
-        if (
-
-            !Number.isSafeInteger(id) ||
-
-            id <= 0 ||
-
-            id >= Number.MAX_SAFE_INTEGER
-
-        ) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Invalid product ID"
-
-            });
-
-        }
-
-        // GET PRODUCT DETAILS
-
-        const data = getProductData(req.body);
-
-        // CHECK EXISTING PRODUCT ID
-
-        const existingProduct = await Product.findOne({
-
-            id: id
-
-        });
-
-        if (existingProduct) {
-
-            return res.status(409).json({
-
-                success: false,
-
-                message: "Product ID already exists"
-
-            });
-
-        }
-
-        // VALIDATE PRODUCT NAME AND CATEGORY
-
-        if (
-
-            typeof data.name !== "string" ||
-
-            !data.name.trim() ||
-
-            typeof data.category !== "string" ||
-
-            !data.category.trim() ||
-
-            typeof data.image !== "string" ||
-
-            !data.image.trim() ||
-
-            typeof data.new_price !== "number" ||
-
-            !Number.isFinite(data.new_price) ||
-
-            data.new_price < 0 ||
-
-            typeof data.old_price !== "number" ||
-
-            !Number.isFinite(data.old_price) ||
-
-            data.old_price < 0
-
-        ) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Valid name, category, image and prices are required"
-
-            });
-
-        }
-
-        // VALIDATE UPLOADED PRODUCT IMAGE
-
-        const baseUrl = (
-
-            process.env.PUBLIC_BASE_URL ||
-
-            `http://localhost:${port}`
-
-        ).replace(/\/$/, "");
-
-        const prefix = `${baseUrl}/images/`;
-
-        const filename = data.image.startsWith(prefix)
-
-            ? data.image.slice(prefix.length)
-
-            : "";
-
-        if (
-
-            !/^product_[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$/
-                .test(filename) ||
-
-            !fs.existsSync(
-
-                path.join(uploadPath, filename)
-
-            )
-
-        ) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Upload a valid product image first"
-
-            });
-
-        }
-
-        // CREATE PRODUCT WITH ORIGINAL ID
-
-        const product = new Product({
-
-            ...data,
-
-            id: id
-
-        });
-
-        await product.validate();
-
-        // UPDATE COUNTER WITHOUT RESETTING IT
-
-        await Counter.updateOne(
-
-            {
-                _id: "productId"
-            },
-
-            {
-
-                $max: {
-
-                    sequence: Math.max(1000, id)
-
-                }
-
-            },
-
-            {
-                upsert: true
-            }
-
-        );
-
-        // SAVE PRODUCT
-
-        await product.save();
-
-        return res.status(201).json({
-
-            success: true,
-
-            message: "Product Imported Successfully",
-
-            product
-
-        });
-
-    }
-
-);
-
-// ==========================================
-// REMOVE PRODUCT API
-// ==========================================
-
-app.post(
-
-    "/removeproduct",
-
-    authenticateUser,
-
-    adminOnly,
-
-    requireJsonBody,
-
-    async (req, res) => {
-
-        const id = Number(req.body?.id);
-
-        if (
-
-            !Number.isSafeInteger(id) ||
-
-            id <= 0
-
-        ) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Valid product ID required"
-
-            });
-
-        }
-
-        const product =
-
-            await Product.findOneAndDelete({
-
-                id: id
-
-            });
-
-        if (!product) {
-
-            return res.status(404).json({
-
-                success: false,
-
-                message: "Product Not Found"
-
-            });
-
-        }
-
-        res.status(200).json({
-
-            success: true,
-
-            message: "Product Removed Successfully",
-
-            id: product.id
-
-        });
-
-    }
-
-);
-
-// ==========================================
-// UPDATE PRODUCT API
-// ==========================================
-
-app.put(
-
-    "/updateproduct/:id",
-
-    authenticateUser,
-
-    adminOnly,
-
-    requireJsonBody,
-
-    async (req, res) => {
-
-        const id = Number(req.params.id);
-
-        if (
-
-            !Number.isSafeInteger(id) ||
-
-            id <= 0
-
-        ) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Valid product ID required"
-
-            });
-
-        }
-
-        const data = getProductData(req.body || {});
-
-        if (Object.keys(data).length === 0) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message: "No valid product fields provided"
-
-            });
-
-        }
-
-        const product = await Product.findOneAndUpdate(
-
-            {
-                id: id
-            },
-
-            {
-
-                $set: data
-
-            },
-
-            {
-
-                returnDocument: "after",
-
-                runValidators: true
-
-            }
-
-        );
-
-        if (!product) {
-
-            return res.status(404).json({
-
-                success: false,
-
-                message: "Product Not Found"
-
-            });
-
-        }
-
-        res.status(200).json({
-
-            success: true,
-
-            message: "Product Updated Successfully",
-
-            product
-
-        });
-
-    }
-
-);
-
-
-// ==========================================
-// BULK STOCK UPDATE API
-// ADMIN ONLY
-// ==========================================
-
-app.put(
-    "/admin/bulkstock",
-
-    authenticateUser,
-
-    adminOnly,
-
-    requireJsonBody,
-
-    async (req, res) => {
-
-        const {
-            stock,
-            category,
-            productIds,
-            onlyOutOfStock
-        } = req.body;
-
-        // VALIDATE STOCK
-
-        if (
-            !Number.isSafeInteger(stock) ||
-            stock < 0
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: "Enter a valid stock quantity"
-            });
-        }
-
-        const filter = {};
-
-        // FILTER BY CATEGORY
-
-        if (
-            typeof category !== "string" ||
-            !category.trim()
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: "Select a valid category"
-            });
-        }
-
-        if (category !== "all") {
-            filter.category = category.trim();
-        }
-
-        // FILTER SELECTED PRODUCTS
-
-        if (productIds !== undefined) {
-
-            if (
-                !Array.isArray(productIds) ||
-                productIds.length === 0 ||
-                productIds.some(
-                    id =>
-                        !Number.isSafeInteger(id) ||
-                        id <= 0
-                )
-            ) {
-
-                return res.status(400).json({
-                    success: false,
-                    message: "Select valid products"
-                });
-
-            }
-
-            filter.id = {
-                $in: [...new Set(productIds)]
-            };
-
-        }
-
-        // UPDATE ONLY OUT OF STOCK
-
-        if (onlyOutOfStock === true) {
-
-            filter.stock = {
-                $lte: 0
-            };
-
-        }
-
-        // UPDATE MONGODB PRODUCTS
-
-        const result = await Product.updateMany(
-
-            filter,
-
-            {
-                $set: {
-                    stock: stock
-                }
-            },
-
-            {
-                runValidators: true
-            }
-
-        );
-
-        return res.status(200).json({
-
-            success: true,
-
-            message: "Stock Updated Successfully",
-
-            matchedCount: result.matchedCount,
-
-            modifiedCount: result.modifiedCount,
-
-            stock: stock
-
-        });
-
-    }
-
-);
-
-
-// ==========================================
-// SHOW ALL PRODUCTS - CUSTOMER WEBSITE
-// ==========================================
-
-app.get("/allproducts", async (req, res) => {
-
-    const products = await Product.find({
-
-        available: true
-
-    }).sort({
-
-        createdAt: -1
-
-    });
-
-    res.status(200).json(products);
-
-});
-
-// ==========================================
-// GET SINGLE PRODUCT
-// ==========================================
-
-app.get("/product/:id", async (req, res) => {
-
-    const id = Number(req.params.id);
-
-    if (
-
-        !Number.isSafeInteger(id) ||
-
-        id <= 0
-
-    ) {
-
-        return res.status(400).json({
-
-            success: false,
-
-            message: "Invalid Product ID"
-
-        });
-
-    }
-
-    const product = await Product.findOne({
-
-        id: id,
-
-        available: true
-
-    });
-
-    if (!product) {
-
-        return res.status(404).json({
-
-            success: false,
-
-            message: "Product Not Found"
-
-        });
-
-    }
-
-    res.status(200).json({
-
-        success: true,
-
-        product
-
-    });
-
-});
-
-// ==========================================
-// ADMIN - VIEW ALL PRODUCTS
-// ==========================================
-
-app.get(
-
-    "/admin/products",
-
-    authenticateUser,
-
-    adminOnly,
-
-    async (req, res) => {
-
-        const products = await Product.find()
-
-            .sort({
-
-                createdAt: -1
-
-            });
-
-        res.status(200).json(products);
-
-    }
-
-);
-
-// ==========================================
-// ADMIN - VIEW ALL CUSTOMERS
-// ==========================================
-
-app.get(
-
-    "/admin/users",
-
-    authenticateUser,
-
-    adminOnly,
-
-    async (req, res) => {
-
-        const users = await Users.find({
-
-            role: "customer"
-
-        })
-
-            .select("-password")
-
-            .sort({
-
-                createdAt: -1
-
-            });
-
-        res.status(200).json({
-
-            success: true,
-
-            totalUsers: users.length,
-
-            users
-
-        });
-
-    }
 
 );
 
@@ -1873,7 +1128,769 @@ app.get(
 );
 
 // ==========================================
-// ADMIN DASHBOARD API
+// ALLOWED PRODUCT FIELDS
+// ==========================================
+
+const productFields = [
+
+    "name",
+    "image",
+    "images",
+    "category",
+    "subcategory",
+    "productType",
+    "brand",
+    "new_price",
+    "old_price",
+    "description",
+    "edition",
+    "stock",
+    "sizes",
+    "colors",
+    "features",
+    "available"
+
+];
+
+const getProductData = (body = {}) => {
+
+    const data = {};
+
+    for (const field of productFields) {
+
+        if (
+
+            Object.prototype.hasOwnProperty.call(
+                body,
+                field
+            )
+
+        ) {
+
+            data[field] = body[field];
+
+        }
+
+    }
+
+    return data;
+
+};
+
+// ==========================================
+// ADD PRODUCT
+// ==========================================
+
+app.post(
+
+    "/addproduct",
+
+    authenticateUser,
+
+    adminOnly,
+
+    requireJsonBody,
+
+    asyncHandler(async (req, res) => {
+
+        const data = getProductData(req.body);
+
+        const {
+            name,
+            image,
+            category,
+            new_price,
+            old_price
+        } = data;
+
+        if (
+
+            typeof name !== "string" ||
+            !name.trim() ||
+            typeof image !== "string" ||
+            !image.trim() ||
+            typeof category !== "string" ||
+            !category.trim() ||
+            new_price === undefined ||
+            old_price === undefined
+
+        ) {
+
+            return fail(
+                res,
+                400,
+                "Name, image, category and prices are required"
+            );
+
+        }
+
+        const productId = await generateProductId();
+
+        const product = await Product.create({
+
+            ...data,
+
+            id: productId
+
+        });
+
+        res.status(201).json({
+
+            success: true,
+
+            message: "Product Added Successfully",
+
+            product
+
+        });
+
+    })
+
+);
+
+// ==========================================
+// VALIDATE CLOUDINARY IMAGE
+// ==========================================
+
+const isCloudinaryImage = (value) => {
+
+    try {
+
+        const url = new URL(value);
+
+        return (
+
+            url.protocol === "https:" &&
+
+            url.hostname === "res.cloudinary.com" &&
+
+            url.pathname.startsWith(
+                `/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload/`
+            ) &&
+
+            /\.(jpg|jpeg|png|webp)$/i.test(
+                url.pathname
+            )
+
+        );
+
+    } catch {
+
+        return false;
+
+    }
+
+};
+
+// ==========================================
+// IMPORT EXISTING PRODUCT
+// PRESERVE ORIGINAL PRODUCT ID
+// ==========================================
+
+app.post(
+
+    "/admin/importproduct",
+
+    authenticateUser,
+
+    adminOnly,
+
+    requireJsonBody,
+
+    asyncHandler(async (req, res) => {
+
+        if (
+            process.env.ENABLE_PRODUCT_IMPORT !== "true"
+        ) {
+
+            return fail(
+                res,
+                403,
+                "Product import is disabled"
+            );
+
+        }
+
+        const id = req.body.id;
+
+        if (
+
+            !Number.isSafeInteger(id) ||
+            id <= 0 ||
+            id >= Number.MAX_SAFE_INTEGER
+
+        ) {
+
+            return fail(
+                res,
+                400,
+                "Invalid product ID"
+            );
+
+        }
+
+        const data = getProductData(req.body);
+
+        const existingProduct =
+            await Product.findOne({ id });
+
+        if (existingProduct) {
+
+            return fail(
+                res,
+                409,
+                "Product ID already exists"
+            );
+
+        }
+
+        if (
+
+            typeof data.name !== "string" ||
+            !data.name.trim() ||
+
+            typeof data.category !== "string" ||
+            !data.category.trim() ||
+
+            typeof data.image !== "string" ||
+            !data.image.trim() ||
+
+            typeof data.new_price !== "number" ||
+            !Number.isFinite(data.new_price) ||
+            data.new_price < 0 ||
+
+            typeof data.old_price !== "number" ||
+            !Number.isFinite(data.old_price) ||
+            data.old_price < 0
+
+        ) {
+
+            return fail(
+                res,
+                400,
+                "Valid name, category, image and prices are required"
+            );
+
+        }
+
+        let validImage = isCloudinaryImage(data.image);
+
+        // Allow original local images during local import.
+
+        if (!validImage && !process.env.VERCEL) {
+
+            const baseUrl = (
+
+                process.env.PUBLIC_BASE_URL ||
+                `http://localhost:${port}`
+
+            ).replace(/\/$/, "");
+
+            const prefix = `${baseUrl}/images/`;
+
+            const filename =
+                data.image.startsWith(prefix)
+                    ? data.image.slice(prefix.length)
+                    : "";
+
+            validImage =
+
+                /^product_[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$/i
+                    .test(filename) &&
+
+                fs.existsSync(
+                    path.join(uploadPath, filename)
+                );
+
+        }
+
+        if (!validImage) {
+
+            return fail(
+                res,
+                400,
+                "Upload a valid product image first"
+            );
+
+        }
+
+        const product = new Product({
+
+            ...data,
+
+            id
+
+        });
+
+        await product.validate();
+
+        await Counter.updateOne(
+
+            {
+                _id: "productId"
+            },
+
+            {
+                $max: {
+                    sequence: Math.max(1000, id)
+                }
+            },
+
+            {
+                upsert: true
+            }
+
+        );
+
+        await product.save();
+
+        res.status(201).json({
+
+            success: true,
+
+            message: "Product Imported Successfully",
+
+            product
+
+        });
+
+    })
+
+);
+
+// ==========================================
+// UPDATE PRODUCT
+// ==========================================
+
+app.put(
+
+    "/updateproduct/:id",
+
+    authenticateUser,
+
+    adminOnly,
+
+    requireJsonBody,
+
+    asyncHandler(async (req, res) => {
+
+        const id = Number(req.params.id);
+
+        if (
+
+            !Number.isSafeInteger(id) ||
+            id <= 0
+
+        ) {
+
+            return fail(
+                res,
+                400,
+                "Valid product ID required"
+            );
+
+        }
+
+        const data = getProductData(req.body);
+
+        if (!Object.keys(data).length) {
+
+            return fail(
+                res,
+                400,
+                "No valid product fields provided"
+            );
+
+        }
+
+        const product = await Product.findOneAndUpdate(
+
+            { id },
+
+            {
+                $set: data
+            },
+
+            {
+                new: true,
+                runValidators: true
+            }
+
+        );
+
+        if (!product) {
+
+            return fail(
+                res,
+                404,
+                "Product Not Found"
+            );
+
+        }
+
+        res.status(200).json({
+
+            success: true,
+
+            message: "Product Updated Successfully",
+
+            product
+
+        });
+
+    })
+
+);
+
+// ==========================================
+// REMOVE PRODUCT
+// ==========================================
+
+app.post(
+
+    "/removeproduct",
+
+    authenticateUser,
+
+    adminOnly,
+
+    requireJsonBody,
+
+    asyncHandler(async (req, res) => {
+
+        const id = Number(req.body.id);
+
+        if (
+
+            !Number.isSafeInteger(id) ||
+            id <= 0
+
+        ) {
+
+            return fail(
+                res,
+                400,
+                "Valid product ID required"
+            );
+
+        }
+
+        const product =
+            await Product.findOneAndDelete({ id });
+
+        if (!product) {
+
+            return fail(
+                res,
+                404,
+                "Product Not Found"
+            );
+
+        }
+
+        res.status(200).json({
+
+            success: true,
+
+            message: "Product Removed Successfully",
+
+            id: product.id
+
+        });
+
+    })
+
+);
+
+// ==========================================
+// BULK STOCK UPDATE
+// ==========================================
+
+app.put(
+
+    "/admin/bulkstock",
+
+    authenticateUser,
+
+    adminOnly,
+
+    requireJsonBody,
+
+    asyncHandler(async (req, res) => {
+
+        const {
+
+            stock,
+            category,
+            productIds,
+            onlyOutOfStock
+
+        } = req.body;
+
+        if (
+
+            !Number.isSafeInteger(stock) ||
+            stock < 0
+
+        ) {
+
+            return fail(
+                res,
+                400,
+                "Enter a valid stock quantity"
+            );
+
+        }
+
+        if (
+
+            typeof category !== "string" ||
+            !category.trim()
+
+        ) {
+
+            return fail(
+                res,
+                400,
+                "Select a valid category"
+            );
+
+        }
+
+        const filter = {};
+
+        if (category !== "all") {
+
+            filter.category = category.trim();
+
+        }
+
+        if (productIds !== undefined) {
+
+            if (
+
+                !Array.isArray(productIds) ||
+                productIds.length === 0 ||
+
+                productIds.some(
+                    id =>
+                        !Number.isSafeInteger(id) ||
+                        id <= 0
+                )
+
+            ) {
+
+                return fail(
+                    res,
+                    400,
+                    "Select valid products"
+                );
+
+            }
+
+            filter.id = {
+
+                $in: [...new Set(productIds)]
+
+            };
+
+        }
+
+        if (onlyOutOfStock === true) {
+
+            filter.stock = {
+
+                $lte: 0
+
+            };
+
+        }
+
+        const result = await Product.updateMany(
+
+            filter,
+
+            {
+                $set: {
+                    stock
+                }
+            },
+
+            {
+                runValidators: true
+            }
+
+        );
+
+        res.status(200).json({
+
+            success: true,
+
+            message: "Stock Updated Successfully",
+
+            matchedCount: result.matchedCount,
+
+            modifiedCount: result.modifiedCount,
+
+            stock
+
+        });
+
+    })
+
+);
+
+// ==========================================
+// GET ALL AVAILABLE PRODUCTS
+// ==========================================
+
+app.get(
+
+    "/allproducts",
+
+    asyncHandler(async (req, res) => {
+
+        const products = await Product.find({
+
+            available: true
+
+        }).sort({
+
+            createdAt: -1
+
+        });
+
+        res.status(200).json(products);
+
+    })
+
+);
+
+// ==========================================
+// GET SINGLE PRODUCT
+// ==========================================
+
+app.get(
+
+    "/product/:id",
+
+    asyncHandler(async (req, res) => {
+
+        const id = Number(req.params.id);
+
+        if (
+
+            !Number.isSafeInteger(id) ||
+            id <= 0
+
+        ) {
+
+            return fail(
+                res,
+                400,
+                "Invalid Product ID"
+            );
+
+        }
+
+        const product = await Product.findOne({
+
+            id,
+
+            available: true
+
+        });
+
+        if (!product) {
+
+            return fail(
+                res,
+                404,
+                "Product Not Found"
+            );
+
+        }
+
+        res.status(200).json({
+
+            success: true,
+
+            product
+
+        });
+
+    })
+
+);
+
+// ==========================================
+// ADMIN ALL PRODUCTS
+// ==========================================
+
+app.get(
+
+    "/admin/products",
+
+    authenticateUser,
+
+    adminOnly,
+
+    asyncHandler(async (req, res) => {
+
+        const products = await Product.find()
+
+            .sort({
+                createdAt: -1
+            });
+
+        res.status(200).json(products);
+
+    })
+
+);
+
+// ==========================================
+// ADMIN ALL CUSTOMERS
+// ==========================================
+
+app.get(
+
+    "/admin/users",
+
+    authenticateUser,
+
+    adminOnly,
+
+    asyncHandler(async (req, res) => {
+
+        const users = await Users.find({
+
+            role: "customer"
+
+        })
+
+            .select("-password")
+
+            .sort({
+                createdAt: -1
+            });
+
+        res.status(200).json({
+
+            success: true,
+
+            totalUsers: users.length,
+
+            users
+
+        });
+
+    })
+
+);
+
+// ==========================================
+// ADMIN DASHBOARD
 // ==========================================
 
 app.get(
@@ -1884,16 +1901,13 @@ app.get(
 
     adminOnly,
 
-    async (req, res) => {
+    asyncHandler(async (req, res) => {
 
         const [
 
             totalProducts,
-
             totalCustomers,
-
             outOfStock,
-
             availableProducts
 
         ] = await Promise.all([
@@ -1901,21 +1915,15 @@ app.get(
             Product.countDocuments(),
 
             Users.countDocuments({
-
                 role: "customer"
-
             }),
 
             Product.countDocuments({
-
                 stock: 0
-
             }),
 
             Product.countDocuments({
-
                 available: true
-
             })
 
         ]);
@@ -1934,23 +1942,363 @@ app.get(
 
         });
 
-    }
+    })
 
 );
 
 // ==========================================
-// 404 ROUTE HANDLER
+// MIGRATE OLD LOCALHOST IMAGES
+// RUN LOCALLY ONLY
+// ==========================================
+
+async function migrateLegacyImages() {
+
+    if (process.env.VERCEL) {
+
+        throw new Error(
+            "Run image migration locally only"
+        );
+
+    }
+
+    const requiredVariables = [
+
+        "MONGO_URI",
+        "CLOUDINARY_CLOUD_NAME",
+        "CLOUDINARY_API_KEY",
+        "CLOUDINARY_API_SECRET"
+
+    ];
+
+    for (const key of requiredVariables) {
+
+        if (!process.env[key]) {
+
+            throw new Error(`${key} is missing`);
+
+        }
+
+    }
+
+    await mongoose.connect(
+
+        process.env.MONGO_URI,
+
+        {
+            serverSelectionTimeoutMS: 10000
+        }
+
+    );
+
+    console.log(
+        "MongoDB connected for image migration"
+    );
+
+    let updated = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    const cache = new Map();
+
+    const dryRun =
+        process.argv.includes("--dry-run");
+
+    async function migrateUrl(value) {
+
+        if (typeof value !== "string") {
+            return value;
+        }
+
+        let url;
+
+        try {
+
+            url = new URL(value);
+
+        } catch {
+
+            return value;
+
+        }
+
+        if (
+
+            !["localhost", "127.0.0.1"].includes(
+                url.hostname
+            ) ||
+
+            !url.pathname.startsWith("/images/")
+
+        ) {
+
+            return value;
+
+        }
+
+        const filename = decodeURIComponent(
+
+            url.pathname.slice("/images/".length)
+
+        );
+
+        if (
+
+            !/^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$/i
+                .test(filename)
+
+        ) {
+
+            throw new Error(
+                "Invalid image filename"
+            );
+
+        }
+
+        const localFile = path.join(
+
+            uploadPath,
+
+            filename
+
+        );
+
+        if (!fs.existsSync(localFile)) {
+
+            throw new Error(
+                `Missing local image: ${filename}`
+            );
+
+        }
+
+        if (dryRun) {
+
+            console.log(
+                `Found legacy image: ${filename}`
+            );
+
+            return value;
+
+        }
+
+        if (cache.has(filename)) {
+
+            return cache.get(filename);
+
+        }
+
+        const hash = crypto
+
+            .createHash("sha256")
+
+            .update(filename)
+
+            .digest("hex");
+
+        const publicId =
+            `kubreebazzar/products/legacy_${hash}`;
+
+        const result =
+            await cloudinary.uploader.upload(
+
+                localFile,
+
+                {
+                    public_id: publicId,
+
+                    resource_type: "image",
+
+                    overwrite: false
+                }
+
+            );
+
+        if (!result.secure_url) {
+
+            throw new Error(
+                "Cloudinary did not return an image URL"
+            );
+
+        }
+
+        cache.set(
+            filename,
+            result.secure_url
+        );
+
+        console.log(
+            `Uploaded: ${filename}`
+        );
+
+        return result.secure_url;
+
+    }
+
+    try {
+
+        const cursor = Product.find()
+
+            .lean()
+
+            .cursor();
+
+        for await (const product of cursor) {
+
+            try {
+
+                const changes = {};
+
+                const filter = {
+                    _id: product._id
+                };
+
+                // Main product image.
+
+                const mainImage =
+                    await migrateUrl(product.image);
+
+                if (mainImage !== product.image) {
+
+                    changes.image = mainImage;
+
+                    filter.image = product.image;
+
+                }
+
+                // Additional product images.
+
+                if (Array.isArray(product.images)) {
+
+                    const newImages = [];
+
+                    for (const image of product.images) {
+
+                        newImages.push(
+                            await migrateUrl(image)
+                        );
+
+                    }
+
+                    const changed = newImages.some(
+
+                        (image, index) =>
+
+                            image !== product.images[index]
+
+                    );
+
+                    if (changed) {
+
+                        changes.images = newImages;
+
+                        filter.images = product.images;
+
+                    }
+
+                }
+
+                if (!Object.keys(changes).length) {
+
+                    skipped++;
+
+                    continue;
+
+                }
+
+                // Only image fields are updated.
+                // Product ID, price, stock and name
+                // remain unchanged.
+
+                const result = await Product.updateOne(
+
+                    filter,
+
+                    {
+                        $set: changes
+                    },
+
+                    {
+                        runValidators: true,
+
+                        timestamps: false
+                    }
+
+                );
+
+                if (!result.matchedCount) {
+
+                    throw new Error(
+                        "Product changed during migration; run again"
+                    );
+
+                }
+
+                updated++;
+
+                console.log(
+                    `Product ${product.id} image updated`
+                );
+
+            } catch (error) {
+
+                failed++;
+
+                console.error(
+
+                    `Product ${product.id}:`,
+
+                    error.message
+
+                );
+
+            }
+
+        }
+
+        console.log("============================");
+
+        console.log(
+            dryRun
+                ? "IMAGE MIGRATION DRY RUN COMPLETE"
+                : "IMAGE MIGRATION COMPLETE"
+        );
+
+        console.log("Updated:", updated);
+
+        console.log("Skipped:", skipped);
+
+        console.log("Failed:", failed);
+
+        console.log("============================");
+
+        if (failed > 0) {
+
+            process.exitCode = 1;
+
+        }
+
+    } finally {
+
+        await mongoose.disconnect();
+
+    }
+
+}
+
+// ==========================================
+// API NOT FOUND
 // ==========================================
 
 app.use((req, res) => {
 
-    res.status(404).json({
+    return fail(
 
-        success: false,
+        res,
 
-        message: "API endpoint not found"
+        404,
 
-    });
+        "API endpoint not found"
+
+    );
 
 });
 
@@ -1974,67 +2322,49 @@ app.use((error, req, res, next) => {
 
         error.code || "",
 
-        error.type || ""
+        error.http_code || ""
 
     );
 
-    // INVALID JSON
-
     if (error.type === "entity.parse.failed") {
 
-        return res.status(400).json({
-
-            success: false,
-
-            message: "Invalid JSON request body"
-
-        });
+        return fail(
+            res,
+            400,
+            "Invalid JSON request body"
+        );
 
     }
-
-    // REQUEST BODY TOO LARGE
 
     if (error.type === "entity.too.large") {
 
-        return res.status(413).json({
-
-            success: false,
-
-            message: "Request body is too large"
-
-        });
+        return fail(
+            res,
+            413,
+            "Request body is too large"
+        );
 
     }
-
-    // IMAGE SIZE ERROR
 
     if (error.code === "LIMIT_FILE_SIZE") {
 
-        return res.status(413).json({
-
-            success: false,
-
-            message: "Image size must be smaller than 20 MB"
-
-        });
+        return fail(
+            res,
+            413,
+            "Image size must be no larger than 4 MB"
+        );
 
     }
-
-    // MULTER ERROR
 
     if (error instanceof multer.MulterError) {
 
-        return res.status(400).json({
-
-            success: false,
-
-            message: error.message
-
-        });
+        return fail(
+            res,
+            400,
+            error.message
+        );
 
     }
-
-    // MONGODB VALIDATION ERROR
 
     if (
 
@@ -2044,27 +2374,21 @@ app.use((error, req, res, next) => {
 
     ) {
 
-        return res.status(400).json({
-
-            success: false,
-
-            message: "Invalid or missing field values"
-
-        });
+        return fail(
+            res,
+            400,
+            "Invalid or missing field values"
+        );
 
     }
 
-    // DUPLICATE RECORD
-
     if (error.code === 11000) {
 
-        return res.status(409).json({
-
-            success: false,
-
-            message: "Duplicate record already exists"
-
-        });
+        return fail(
+            res,
+            409,
+            "Duplicate record already exists"
+        );
 
     }
 
@@ -2080,204 +2404,104 @@ app.use((error, req, res, next) => {
 
             : 500;
 
-    return res.status(status).json({
+    return fail(
 
-        success: false,
+        res,
 
-        message:
+        status,
 
-            status >= 500
+        status >= 500
 
-                ? "Internal Server Error"
+            ? "Internal Server Error"
 
-                : error.message
+            : error.message
 
-    });
+    );
 
 });
 
-
 // ==========================================
-// BULK STOCK UPDATE API
-// ADMIN ONLY
+// LOCAL MIGRATION OR SERVER START
 // ==========================================
 
+if (process.argv.includes("--migrate-images")) {
 
+    migrateLegacyImages().catch(async error => {
 
-// ==========================================
-// DATABASE CONNECTION AND SERVER START
-// ==========================================
-
-const startServer = async () => {
-
-    try {
-
-        // CHECK MONGODB URI
-
-        if (!process.env.MONGO_URI) {
-
-            throw new Error(
-
-                "MONGO_URI is missing in .env"
-
-            );
-
-        }
-
-        // CHECK JWT SECRET
-
-        if (
-
-            !process.env.JWT_SECRET ||
-
-            process.env.JWT_SECRET.length < 32
-
-        ) {
-
-            throw new Error(
-
-                "Set a strong JWT_SECRET in .env"
-
-            );
-
-        }
-
-        // CONNECT MONGODB
-
-        await mongoose.connect(
-
-            process.env.MONGO_URI
-
+        console.error(
+            "Migration failed:",
+            error.message
         );
 
-        console.log(
+        await mongoose.disconnect();
 
-            "MongoDB Connected Successfully"
+        process.exitCode = 1;
 
-        );
+    });
 
-        await Users.init();
+} else if (!process.env.VERCEL) {
 
-        await Product.init();
+    initializeDatabase()
 
-        // INITIALIZE PRODUCT COUNTER
+        .then(() => {
 
-        const highestProduct =
+            app.listen(port, () => {
 
-            await Product.findOne()
+                console.log(
+                    "================================"
+                );
 
-                .sort({
+                console.log(
+                    "KubreeBazzar Backend Started"
+                );
 
-                    id: -1
+                console.log(
+                    `Server Running on Port ${port}`
+                );
 
-                })
+                console.log(
+                    `API URL: http://localhost:${port}`
+                );
 
-                .select("id");
+                console.log(
+                    "Image Storage: Cloudinary"
+                );
 
-        await Counter.updateOne(
+                console.log(
+                    "Product Import:",
+                    process.env.ENABLE_PRODUCT_IMPORT === "true"
+                        ? "Enabled"
+                        : "Disabled"
+                );
 
-            {
+                console.log(
+                    "================================"
+                );
 
-                _id: "productId"
+            });
 
-            },
+        })
 
-            {
+        .catch(error => {
 
-                $max: {
+            console.error(
 
-                    sequence: Math.max(
+                "Server Startup Failed:",
 
-                        1000,
+                error.name,
 
-                        highestProduct?.id || 0
-
-                    )
-
-                }
-
-            },
-
-            {
-
-                upsert: true
-
-            }
-
-        );
-
-        // CREATE ADMIN ACCOUNT
-
-        await createAdmin();
-
-        // START EXPRESS SERVER
-
-        app.listen(port, () => {
-
-            console.log(
-
-                "================================"
+                error.message
 
             );
 
-            console.log(
-
-                "KubreeBazzar Backend Started"
-
-            );
-
-            console.log(
-
-                `Server Running on Port ${port}`
-
-            );
-
-            console.log(
-
-                `API URL: http://localhost:${port}`
-
-            );
-
-            console.log(
-
-                "Upload Folder:", uploadPath
-
-            );
-
-            console.log(
-
-                "Product Import:",
-
-                process.env.ENABLE_PRODUCT_IMPORT === "true"
-
-                    ? "Enabled"
-
-                    : "Disabled"
-
-            );
-
-            console.log(
-
-                "================================"
-
-            );
+            process.exit(1);
 
         });
 
-    } catch (error) {
+}
 
-        console.error(
+// ==========================================
+// VERCEL EXPORT
+// ==========================================
 
-            "Server Startup Failed:",
-
-            error.message
-
-        );
-
-        process.exit(1);
-
-    }
-
-};
-
-startServer();
+module.exports = app;
