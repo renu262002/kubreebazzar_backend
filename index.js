@@ -1837,6 +1837,738 @@ app.delete(
 
 
 // ==========================================
+// CUSTOMER CART - MONGODB
+// CROSS DEVICE SYNCHRONIZATION
+// ==========================================
+
+const cartItemSchema = new mongoose.Schema({
+
+    userId: {
+
+        type: mongoose.Schema.Types.ObjectId,
+
+        ref: "Users",
+
+        required: true
+
+    },
+
+    productId: {
+
+        type: Number,
+
+        required: true,
+
+        validate: Number.isSafeInteger,
+
+        min: 1
+
+    },
+
+    quantity: {
+
+        type: Number,
+
+        required: true,
+
+        validate: Number.isSafeInteger,
+
+        min: 1
+
+    }
+
+}, {
+
+    timestamps: true
+
+});
+
+// ==========================================
+// PREVENT DUPLICATE CUSTOMER CART PRODUCTS
+// ==========================================
+
+cartItemSchema.index({
+
+    userId: 1,
+
+    productId: 1
+
+}, {
+
+    unique: true
+
+});
+
+const CartItem = mongoose.model(
+    "CartItem",
+    cartItemSchema
+);
+
+// ==========================================
+// VALIDATE CART VALUES
+// ==========================================
+
+const validCartInteger = (value) => {
+
+    return Number.isSafeInteger(value) &&
+        value > 0;
+
+};
+
+// ==========================================
+// CART ERROR HANDLER
+// ==========================================
+
+const cartError = (status, message) => {
+
+    const error = new Error(message);
+
+    error.status = status;
+
+    return error;
+
+};
+
+// ==========================================
+// READ CUSTOMER CART FROM MONGODB
+// ==========================================
+
+const readCustomerCart = async (userId) => {
+
+    const rows = await CartItem.find({
+
+        userId
+
+    }).sort({
+
+        createdAt: 1,
+
+        _id: 1
+
+    }).lean();
+
+    const productIds = rows.map(
+        row => row.productId
+    );
+
+    const products = await Product.find({
+
+        id: {
+            $in: productIds
+        }
+
+    }).lean();
+
+    const byId = new Map(
+
+        products.map(product => [
+
+            product.id,
+
+            product
+
+        ])
+
+    );
+
+    return rows.map(row => {
+
+        const product = byId.get(
+            row.productId
+        );
+
+        return {
+
+            id: row.productId,
+
+            productId: row.productId,
+
+            quantity: row.quantity,
+
+            name:
+                product?.name ||
+                "Product no longer available",
+
+            image:
+                product?.image || "",
+
+            category:
+                product?.category || "",
+
+            subcategory:
+                product?.subcategory || "",
+
+            price:
+                product?.new_price ?? 0,
+
+            new_price:
+                product?.new_price ?? 0,
+
+            old_price:
+                product?.old_price ?? 0,
+
+            stock:
+                product?.stock ?? 0,
+
+            available: Boolean(
+
+                product &&
+                product.available === true
+
+            ),
+
+            productExists: Boolean(product)
+
+        };
+
+    });
+
+};
+
+// ==========================================
+// SEND UPDATED CUSTOMER CART
+// ==========================================
+
+const sendCustomerCart = async (
+    req,
+    res,
+    message
+) => {
+
+    const items = await readCustomerCart(
+        req.user._id
+    );
+
+    const totalQuantity = items.reduce(
+
+        (sum, item) =>
+            sum + item.quantity,
+
+        0
+
+    );
+
+    const subtotal = items.reduce(
+
+        (sum, item) =>
+
+            sum + (
+
+                item.available
+
+                    ? item.price * item.quantity
+
+                    : 0
+
+            ),
+
+        0
+
+    );
+
+    res.set(
+        "Cache-Control",
+        "private, no-store"
+    );
+
+    return res.status(200).json({
+
+        success: true,
+
+        message,
+
+        items,
+
+        totalQuantity,
+
+        subtotal
+
+    });
+
+};
+
+// ==========================================
+// UPDATE CART WITH STOCK VALIDATION
+// SUPPORT MULTIPLE DEVICES
+// ==========================================
+
+const changeCustomerCart = async (
+
+    userId,
+
+    productId,
+
+    mode,
+
+    amount
+
+) => {
+
+    await CartItem.init();
+
+    for (let attempt = 0; attempt < 8; attempt++) {
+
+        const current = await CartItem.findOne({
+
+            userId,
+
+            productId
+
+        }).lean();
+
+        if (mode !== "add" && !current) {
+
+            throw cartError(
+
+                404,
+
+                "Product not found in cart"
+
+            );
+
+        }
+
+        const previous = current?.quantity || 0;
+
+        const next = mode === "set"
+
+            ? amount
+
+            : previous + amount;
+
+        if (!validCartInteger(next)) {
+
+            throw cartError(
+
+                400,
+
+                "Quantity must be a positive integer"
+
+            );
+
+        }
+
+        // CHECK CURRENT DATABASE STOCK
+
+        if (next > previous) {
+
+            const product = await Product.findOne({
+
+                id: productId,
+
+                available: true
+
+            }).select("stock").lean();
+
+            if (!product) {
+
+                throw cartError(
+
+                    404,
+
+                    "Product not available"
+
+                );
+
+            }
+
+            if (next > product.stock) {
+
+                throw cartError(
+
+                    409,
+
+                    "Maximum available quantity reached"
+
+                );
+
+            }
+
+        }
+
+        // ADD NEW CART PRODUCT
+
+        if (!current) {
+
+            try {
+
+                await CartItem.create({
+
+                    userId,
+
+                    productId,
+
+                    quantity: next
+
+                });
+
+                return;
+
+            } catch (error) {
+
+                if (error.code === 11000) {
+
+                    continue;
+
+                }
+
+                throw error;
+
+            }
+
+        }
+
+        // UPDATE EXISTING CART PRODUCT
+
+        const result = await CartItem.updateOne(
+
+            {
+
+                _id: current._id,
+
+                userId,
+
+                quantity: previous
+
+            },
+
+            {
+
+                $set: {
+
+                    quantity: next
+
+                }
+
+            },
+
+            {
+
+                runValidators: true
+
+            }
+
+        );
+
+        if (result.matchedCount) {
+
+            return;
+
+        }
+
+    }
+
+    throw cartError(
+
+        409,
+
+        "Cart changed on another device. Please try again."
+
+    );
+
+};
+
+// ==========================================
+// GET CUSTOMER CART
+// ==========================================
+
+app.get(
+
+    "/api/cart",
+
+    authenticateUser,
+
+    wishlistCustomerOnly,
+
+    asyncHandler(async (req, res) => {
+
+        return sendCustomerCart(
+
+            req,
+
+            res,
+
+            "Cart loaded successfully"
+
+        );
+
+    })
+
+);
+
+// ==========================================
+// ADD PRODUCT TO CUSTOMER CART
+// ==========================================
+
+app.post(
+
+    "/api/cart",
+
+    authenticateUser,
+
+    wishlistCustomerOnly,
+
+    requireJsonBody,
+
+    asyncHandler(async (req, res) => {
+
+        const {
+
+            productId,
+
+            quantity = 1
+
+        } = req.body;
+
+        if (
+
+            !validCartInteger(productId) ||
+
+            !validCartInteger(quantity)
+
+        ) {
+
+            return fail(
+
+                res,
+
+                400,
+
+                "Valid product ID and quantity required"
+
+            );
+
+        }
+
+        await changeCustomerCart(
+
+            req.user._id,
+
+            productId,
+
+            "add",
+
+            quantity
+
+        );
+
+        return sendCustomerCart(
+
+            req,
+
+            res,
+
+            "Product added to cart"
+
+        );
+
+    })
+
+);
+
+// ==========================================
+// UPDATE CART PRODUCT QUANTITY
+// ==========================================
+
+app.patch(
+
+    "/api/cart/:productId",
+
+    authenticateUser,
+
+    wishlistCustomerOnly,
+
+    requireJsonBody,
+
+    asyncHandler(async (req, res) => {
+
+        const productId = Number(
+            req.params.productId
+        );
+
+        const {
+
+            quantity,
+
+            delta
+
+        } = req.body;
+
+        if (!validCartInteger(productId)) {
+
+            return fail(
+
+                res,
+
+                400,
+
+                "Invalid product ID"
+
+            );
+
+        }
+
+        const hasQuantity =
+            quantity !== undefined;
+
+        const hasDelta =
+            delta !== undefined;
+
+        if (
+
+            hasQuantity === hasDelta ||
+
+            (
+
+                hasQuantity &&
+
+                !validCartInteger(quantity)
+
+            ) ||
+
+            (
+
+                hasDelta &&
+
+                (
+
+                    !Number.isSafeInteger(delta) ||
+
+                    delta === 0
+
+                )
+
+            )
+
+        ) {
+
+            return fail(
+
+                res,
+
+                400,
+
+                "Provide a valid quantity or non-zero delta"
+
+            );
+
+        }
+
+        await changeCustomerCart(
+
+            req.user._id,
+
+            productId,
+
+            hasQuantity ? "set" : "delta",
+
+            hasQuantity ? quantity : delta
+
+        );
+
+        return sendCustomerCart(
+
+            req,
+
+            res,
+
+            "Cart quantity updated"
+
+        );
+
+    })
+
+);
+
+// ==========================================
+// REMOVE PRODUCT FROM CUSTOMER CART
+// ==========================================
+
+app.delete(
+
+    "/api/cart/:productId",
+
+    authenticateUser,
+
+    wishlistCustomerOnly,
+
+    asyncHandler(async (req, res) => {
+
+        const productId = Number(
+            req.params.productId
+        );
+
+        if (!validCartInteger(productId)) {
+
+            return fail(
+
+                res,
+
+                400,
+
+                "Invalid product ID"
+
+            );
+
+        }
+
+        await CartItem.deleteOne({
+
+            userId: req.user._id,
+
+            productId
+
+        });
+
+        return sendCustomerCart(
+
+            req,
+
+            res,
+
+            "Product removed from cart"
+
+        );
+
+    })
+
+);
+
+// ==========================================
+// CLEAR CUSTOMER CART
+// ==========================================
+
+app.delete(
+
+    "/api/cart",
+
+    authenticateUser,
+
+    wishlistCustomerOnly,
+
+    asyncHandler(async (req, res) => {
+
+        await CartItem.deleteMany({
+
+            userId: req.user._id
+
+        });
+
+        return sendCustomerCart(
+
+            req,
+
+            res,
+
+            "Cart cleared successfully"
+
+        );
+
+    })
+
+);
+
+// ==========================================
 // BULK STOCK UPDATE
 // ==========================================
 
