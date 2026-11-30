@@ -1603,6 +1603,239 @@ app.post(
 
 );
 
+
+// ==========================================
+// WISHLIST SCHEMA
+// ==========================================
+
+const wishlistSchema = new mongoose.Schema({
+
+    userId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Users",
+        required: true,
+        unique: true
+    },
+
+    products: {
+        type: [Number],
+        default: []
+    }
+
+}, {
+    timestamps: true
+});
+
+const Wishlist = mongoose.model(
+    "Wishlist",
+    wishlistSchema
+);
+
+// ==========================================
+// CUSTOMER ONLY MIDDLEWARE
+// ==========================================
+
+const wishlistCustomerOnly = (req, res, next) => {
+
+    if (req.user?.role !== "customer") {
+
+        return res.status(403).json({
+            success: false,
+            message: "Customer access only"
+        });
+
+    }
+
+    next();
+};
+
+// ==========================================
+// GET CUSTOMER WISHLIST
+// ==========================================
+
+app.get(
+
+    "/api/wishlist",
+
+    authenticateUser,
+
+    wishlistCustomerOnly,
+
+    asyncHandler(async (req, res) => {
+
+        const wishlist = await Wishlist.findOne({
+            userId: req.user._id
+        });
+
+        const productIds = wishlist?.products || [];
+
+        const products = await Product.find({
+
+            id: {
+                $in: productIds
+            },
+
+            available: true
+
+        });
+
+        res.status(200).json({
+
+            success: true,
+
+            productIds,
+
+            products
+
+        });
+
+    })
+
+);
+
+// ==========================================
+// ADD PRODUCT TO WISHLIST
+// ==========================================
+
+app.post(
+
+    "/api/wishlist",
+
+    authenticateUser,
+
+    wishlistCustomerOnly,
+
+    requireJsonBody,
+
+    asyncHandler(async (req, res) => {
+
+        const productId = Number(req.body.productId);
+
+        if (
+            !Number.isSafeInteger(productId) ||
+            productId <= 0
+        ) {
+
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product ID"
+            });
+
+        }
+
+        const product = await Product.findOne({
+
+            id: productId,
+
+            available: true
+
+        });
+
+        if (!product) {
+
+            return res.status(404).json({
+                success: false,
+                message: "Product not found"
+            });
+
+        }
+
+        await Wishlist.init();
+
+        const wishlist = await Wishlist.findOneAndUpdate(
+
+            {
+                userId: req.user._id
+            },
+
+            {
+                $addToSet: {
+                    products: productId
+                }
+            },
+
+            {
+                upsert: true,
+                new: true
+            }
+
+        );
+
+        res.status(200).json({
+
+            success: true,
+
+            message: "Product added to wishlist",
+
+            productIds: wishlist.products
+
+        });
+
+    })
+
+);
+
+// ==========================================
+// REMOVE PRODUCT FROM WISHLIST
+// ==========================================
+
+app.delete(
+
+    "/api/wishlist/:productId",
+
+    authenticateUser,
+
+    wishlistCustomerOnly,
+
+    asyncHandler(async (req, res) => {
+
+        const productId = Number(req.params.productId);
+
+        if (
+            !Number.isSafeInteger(productId) ||
+            productId <= 0
+        ) {
+
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product ID"
+            });
+
+        }
+
+        const wishlist = await Wishlist.findOneAndUpdate(
+
+            {
+                userId: req.user._id
+            },
+
+            {
+                $pull: {
+                    products: productId
+                }
+            },
+
+            {
+                new: true
+            }
+
+        );
+
+        res.status(200).json({
+
+            success: true,
+
+            message: "Product removed from wishlist",
+
+            productIds: wishlist?.products || []
+
+        });
+
+    })
+
+);
+
+
 // ==========================================
 // BULK STOCK UPDATE
 // ==========================================
