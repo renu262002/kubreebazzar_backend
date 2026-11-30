@@ -33,6 +33,7 @@ cloudinary.config({
 app.use(cors({
     origin: [
         "http://localhost:3000",
+        "http://localhost:3001",
         "http://localhost:5173",
         "https://kubreebazzar.com",
         "https://www.kubreebazzar.com",
